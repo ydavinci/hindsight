@@ -181,6 +181,10 @@ pub fn show(lib: &Rc<Library>) {
 }
 
 fn present(lib: &Rc<Library>, nvidia: bool) {
+    // Ein zweiter Klick während der Encoder-Abfrage darf kein zweites Fenster öffnen.
+    if lib.window.visible_dialog().is_some() {
+        return;
+    }
     let old = match Config::load() {
         Ok(c) => c,
         Err(e) => return lib.toast(&e),
