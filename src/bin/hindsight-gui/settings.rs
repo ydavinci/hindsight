@@ -172,6 +172,15 @@ fn switch(title: &str, subtitle: &str, on: bool, set: impl Fn(bool) + 'static) -
 }
 
 pub fn show(lib: &Rc<Library>) {
+    let lib = Rc::downgrade(lib);
+    background(hindsight::config::nvidia_encoder, move |nvidia| {
+        if let Some(lib) = lib.upgrade() {
+            present(&lib, nvidia);
+        }
+    });
+}
+
+fn present(lib: &Rc<Library>, nvidia: bool) {
     let old = match Config::load() {
         Ok(c) => c,
         Err(e) => return lib.toast(&e),
@@ -189,7 +198,7 @@ pub fn show(lib: &Rc<Library>) {
             }
         })
     }));
-    dialog.add(&video_page(&cfg));
+    dialog.add(&video_page(&cfg, nvidia));
     dialog.add(&audio_page(&cfg));
     dialog.add(&general_page(&cfg, lib, &dialog));
     let lib2 = lib.clone();
@@ -217,7 +226,7 @@ pub fn show(lib: &Rc<Library>) {
     dialog.present(Some(&lib.window));
 }
 
-fn video_page(cfg: &Shared) -> adw::PreferencesPage {
+fn video_page(cfg: &Shared, nvidia: bool) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
         .title("Qualität")
         .icon_name("camera-video-symbolic")
@@ -243,6 +252,19 @@ fn video_page(cfg: &Shared) -> adw::PreferencesPage {
         &fps_names.each_ref().map(|s| s.as_str()),
         FPS.iter().position(|f| *f == c.fps).unwrap_or(1),
     );
+    let gpu = if nvidia { "NVIDIA NVENC" } else { "GPU" };
+    let encoder = combo("Encoder", &[gpu, "CPU (x264)"], c.cpu_encoder as usize);
+    let mode = combo(
+        "Bitratensteuerung",
+        &["Feste Bitrate (CBR)", "Konstante Qualität"],
+        c.constant_quality as usize,
+    );
+    let quality = adw::SpinRow::builder()
+        .subtitle("Niedriger bedeutet höhere Qualität und größere Clips.")
+        .adjustment(&gtk::Adjustment::new(c.quality as f64, 1.0, 51.0, 1.0, 5.0, 0.0))
+        .build();
+    let cpu_codec = combo("Codec", &["H.264"], 0);
+    cpu_codec.set_sensitive(false);
     let codec = combo(
         "Codec",
         &CODECS.map(|c| c.0),
@@ -254,10 +276,11 @@ fn video_page(cfg: &Shared) -> adw::PreferencesPage {
         .adjustment(&gtk::Adjustment::new(c.bitrate_mbit as f64, 2.0, 200.0, 1.0, 10.0, 0.0))
         .build();
     let video = adw::PreferencesGroup::builder().title("Bild").build();
-    for r in [&preset, &res, &fps, &codec] {
+    for r in [&encoder, &codec, &cpu_codec, &mode, &preset, &res, &fps] {
         video.add(r);
     }
     video.add(&rate);
+    video.add(&quality);
 
     let len = adw::SpinRow::builder()
         .title("Länge")
@@ -276,20 +299,45 @@ fn video_page(cfg: &Shared) -> adw::PreferencesPage {
     page.add(&video);
     page.add(&buffer);
 
-    let estimate = Rc::new(glib::clone!(
+    let refresh_video = Rc::new(glib::clone!(
+        #[weak]
+        codec,
+        #[weak]
+        cpu_codec,
+        #[weak]
+        preset,
+        #[weak]
+        quality,
+        #[weak]
+        rate,
+        #[weak]
+        mode,
         #[weak]
         buffer,
         #[strong]
         cfg,
         move || {
             let c = cfg.borrow();
+            codec.set_visible(!c.cpu_encoder);
+            cpu_codec.set_visible(c.cpu_encoder);
+            mode.set_visible(nvidia || c.cpu_encoder || c.constant_quality);
+            preset.set_visible(!c.constant_quality);
+            rate.set_visible(!c.constant_quality);
+            quality.set_visible(c.constant_quality);
+            quality.set_title(if c.cpu_encoder { "Qualität (CRF)" } else { "Qualität (CQ)" });
+            if c.constant_quality {
+                buffer.set_description(Some(
+                    "Die Bitrate variiert mit dem Bildinhalt. Der Puffer kann bei viel Bewegung deutlich mehr Speicher benötigen.",
+                ));
+                return;
+            }
             buffer.set_description(Some(&format!(
                 "Ein voller Clip hat etwa {} MB. So viel Platz belegt auch der Puffer.",
                 c.estimated_mb()
             )));
         }
     ));
-    estimate();
+    refresh_video();
 
     // Voreinstellung und Einzelwerte halten sich gegenseitig aktuell.
     let syncing = Rc::new(Cell::new(false));
@@ -298,6 +346,12 @@ fn video_page(cfg: &Shared) -> adw::PreferencesPage {
         cfg,
         #[strong]
         syncing,
+        #[weak]
+        encoder,
+        #[weak]
+        mode,
+        #[weak]
+        quality,
         #[weak]
         res,
         #[weak]
@@ -311,7 +365,7 @@ fn video_page(cfg: &Shared) -> adw::PreferencesPage {
         #[weak]
         preset,
         #[strong]
-        estimate,
+        refresh_video,
         move || {
             if syncing.get() {
                 return;
@@ -320,24 +374,28 @@ fn video_page(cfg: &Shared) -> adw::PreferencesPage {
                 let mut c = cfg.borrow_mut();
                 c.resolution = RESOLUTIONS[res.selected() as usize].1.into();
                 c.fps = FPS[fps.selected() as usize];
+                c.cpu_encoder = encoder.selected() == 1;
+                c.constant_quality = mode.selected() == 1 && (nvidia || c.cpu_encoder);
+                c.quality = quality.value() as u8;
                 c.codec = CODECS[codec.selected() as usize].1.into();
                 c.bitrate_mbit = rate.value() as u32;
                 c.buffer_seconds = len.value() as u32;
             }
             syncing.set(true);
+            mode.set_selected(cfg.borrow().constant_quality as u32);
             preset.set_selected(find(&cfg.borrow()).unwrap_or(PRESETS.len()) as u32);
             syncing.set(false);
-            estimate();
+            refresh_video();
         }
     ));
-    for r in [&res, &fps, &codec] {
+    for r in [&res, &fps, &codec, &encoder, &mode] {
         r.connect_selected_notify(glib::clone!(
             #[strong]
             changed,
             move |_| changed()
         ));
     }
-    for r in [&rate, &len] {
+    for r in [&rate, &len, &quality] {
         r.connect_value_notify(glib::clone!(
             #[strong]
             changed,
@@ -838,11 +896,50 @@ mod tests {
     }
 
     #[test]
-    fn remove_audio_tracks() {
+    fn settings_widgets() {
         if adw::init().is_err() {
             eprintln!("Kein Display verfügbar, GTK-Test übersprungen");
             return;
         }
+        // GTK muss alle Widget-Tests auf demselben Thread ausführen.
+        switch_encoders();
+        remove_audio_tracks();
+    }
+
+    fn switch_encoders() {
+        fn combo_row(widget: &gtk::Widget, name: &str) -> Option<adw::ComboRow> {
+            if let Some(row) = widget.downcast_ref::<adw::ComboRow>() {
+                if row.title() == name && row.is_visible() {
+                    return Some(row.clone());
+                }
+            }
+            let mut child = widget.first_child();
+            while let Some(w) = child {
+                if let Some(row) = combo_row(&w, name) {
+                    return Some(row);
+                }
+                child = w.next_sibling();
+            }
+            None
+        }
+        let cfg = Shared::default();
+        cfg.borrow_mut().codec = "av1".into();
+        let page = video_page(&cfg, true);
+        let row = |name| combo_row(page.upcast_ref(), name).unwrap();
+        row("Bitratensteuerung").set_selected(1);
+        assert!(cfg.borrow().constant_quality);
+        row("Encoder").set_selected(1);
+        assert!(cfg.borrow().cpu_encoder);
+        assert!(!row("Codec").is_sensitive());
+        assert_eq!(row("Codec").selected(), 0);
+        row("Encoder").set_selected(0);
+        assert_eq!(row("Codec").selected(), 2);
+        assert_eq!(cfg.borrow().codec, "av1");
+        row("Bitratensteuerung").set_selected(0);
+        assert!(!cfg.borrow().constant_quality);
+    }
+
+    fn remove_audio_tracks() {
         let cfg = Shared::default();
         let page = audio_page(&cfg);
         let mut remaining = cfg.borrow().tracks.len();

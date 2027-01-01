@@ -43,7 +43,11 @@ pub struct Config {
     /// Höchstgröße als "BxH", "0x0" = Original.
     pub resolution: String,
     pub fps: u32,
+    /// Bevorzugter GPU-Codec. Die CPU verwendet immer H.264.
     pub codec: String,
+    pub cpu_encoder: bool,
+    pub constant_quality: bool,
+    pub quality: u8,
     pub bitrate_mbit: u32,
     pub cursor: bool,
     pub buffer_on_disk: bool,
@@ -61,6 +65,9 @@ impl Default for Config {
             resolution: "0x0".into(),
             fps: 60,
             codec: "h264".into(),
+            cpu_encoder: false,
+            constant_quality: false,
+            quality: 23,
             bitrate_mbit: 40,
             cursor: true,
             buffer_on_disk: false,
@@ -102,7 +109,35 @@ impl Config {
             .map_err(|e| e.to_string())
     }
 
-    /// Größe eines vollen Clips in MB; genauso viel braucht der Puffer.
+    pub fn video_args(&self, nvidia: bool) -> Result<Vec<String>, String> {
+        let (device, codec) = if self.cpu_encoder {
+            ("cpu", "h264")
+        } else {
+            ("gpu", self.codec.as_str())
+        };
+        let mut args = vec!["-encoder".into(), device.into(), "-k".into(), codec.into()];
+        if self.constant_quality {
+            let q = self.quality;
+            if !(1..=51).contains(&q) {
+                return Err("Qualität muss zwischen 1 und 51 liegen".into());
+            }
+            // GSR 6.2.4 setzt bei -bm vbr eigene Bitratenlimits. Im QP-Modus
+            // können wir den festen QP über die letzten FFmpeg-Optionen aufheben.
+            let options = if self.cpu_encoder {
+                format!("qp=-1;crf={q}")
+            } else if nvidia {
+                format!("qp=-1;rc=vbr;cq={q};b=0")
+            } else {
+                return Err("Konstante Qualität benötigt NVIDIA NVENC oder den CPU-Encoder".into());
+            };
+            args.extend(["-bm".into(), "qp".into(), "-ffmpeg-video-opts".into(), options]);
+        } else {
+            args.extend(["-bm".into(), "cbr".into(), "-q".into(), (self.bitrate_mbit * 1000).to_string()]);
+        }
+        Ok(args)
+    }
+
+    /// Schätzung bei fester Bitrate.
     pub fn estimated_mb(&self) -> u64 {
         self.bitrate_mbit as u64 * self.buffer_seconds as u64 / 8
     }
@@ -149,9 +184,54 @@ impl Config {
     }
 }
 
+/// Das Aufnahmegerät von GSR zählt, auch bei mehreren installierten GPUs.
+pub fn nvidia_encoder() -> bool {
+    std::process::Command::new("gpu-screen-recorder")
+        .arg("--info")
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).lines().any(|l| l == "vendor|nvidia"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_bitrate_and_quality_encoders() {
+        let mut c: Config = toml::from_str("codec = 'av1'\nbitrate_mbit = 100").unwrap();
+        assert_eq!(
+            c.video_args(false).unwrap(),
+            ["-encoder", "gpu", "-k", "av1", "-bm", "cbr", "-q", "100000"]
+        );
+        let previous = c.clone();
+        c.constant_quality = true;
+        assert!(previous.needs_restart(&c));
+        assert!(c.video_args(false).is_err());
+        assert_eq!(
+            c.video_args(true).unwrap(),
+            [
+                "-encoder",
+                "gpu",
+                "-k",
+                "av1",
+                "-bm",
+                "qp",
+                "-ffmpeg-video-opts",
+                "qp=-1;rc=vbr;cq=23;b=0"
+            ]
+        );
+        c.cpu_encoder = true;
+        c.quality = 19;
+        assert_eq!(
+            c.video_args(true).unwrap(),
+            ["-encoder", "cpu", "-k", "h264", "-bm", "qp", "-ffmpeg-video-opts", "qp=-1;crf=19"]
+        );
+        c.quality = 0;
+        assert!(c.video_args(true).is_err());
+        c.constant_quality = false;
+        assert_eq!(c.video_args(false).unwrap()[3], "h264");
+        assert_eq!(c.codec, "av1");
+    }
 
     #[test]
     fn rest_excludes_every_app_with_its_own_track() {

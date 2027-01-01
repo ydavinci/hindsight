@@ -55,6 +55,15 @@ Pacman installiert die Abhängigkeiten aus den eingerichteten Paketquellen. Für
 - **Qualität** mit Profilen und eigenen Werten für Auflösung, Bildrate, Codec und Bitrate
 - **Export** ohne Neukodierung, mit exaktem Schnitt oder mit einer Zielgröße unter 10 MB
 
+## Aufnahmequalität
+
+Unter **Einstellungen → Qualität** wählst du den Encoder getrennt vom Codec. NVIDIA NVENC nutzt die GPU für H.264, HEVC oder AV1, sofern die Karte den Codec unterstützt. Der CPU-Encoder x264 unterstützt in GPU Screen Recorder nur H.264. Beim Zurückwechseln zur GPU bleibt die vorherige Codec-Auswahl erhalten.
+
+- **Feste Bitrate (CBR)** bleibt die Voreinstellung. Der Speicherbedarf des Replay-Puffers lässt sich damit abschätzen.
+- **Konstante Qualität** nutzt bei NVIDIA die Zielqualität CQ und bei x264 den Qualitätsfaktor CRF. Starte zum Ausprobieren mit 23. Kleinere Werte erhöhen die Qualität und meist auch den Speicherbedarf. Die Werte verschiedener Encoder sind nicht direkt vergleichbar. Bei schnellen Bewegungen kann die Bitrate stark steigen.
+
+Die Auswahl betrifft die Aufnahme. Der Editor hat eigene Exporteinstellungen.
+
 ## Tray und Hintergrunddienst
 
 Das Fenster lässt sich schließen, während der Dienst weiter aufnimmt. In einer Leiste mit StatusNotifierItem-Unterstützung zeigt das Echo-Symbol den Zustand des Puffers.

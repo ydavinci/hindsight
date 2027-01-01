@@ -90,10 +90,12 @@ fn recorder(cfg: &Config) -> Result<Command, String> {
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let _ = std::fs::remove_file(gsr_socket());
     let yn = |b| if b { "yes" } else { "no" };
+    let nvidia = cfg.constant_quality && !cfg.cpu_encoder && hindsight::config::nvidia_encoder();
     let mut c = Command::new("gpu-screen-recorder");
     c.args(["-w", &monitor, "-c", "mp4", "-ac", "opus", "-ab", "160", "-v", "no", "-fm", "vfr"])
-        .args(["-s", size, "-f", &cfg.fps.to_string(), "-k", &cfg.codec])
-        .args(["-bm", "cbr", "-q", &(cfg.bitrate_mbit * 1000).to_string(), "-keyint", "1"])
+        .args(["-s", size, "-f", &cfg.fps.to_string()])
+        .args(cfg.video_args(nvidia)?)
+        .args(["-keyint", "1"])
         .args(["-r", &cfg.buffer_seconds.to_string()])
         .args(["-replay-storage", if cfg.buffer_on_disk { "disk" } else { "ram" }])
         .args(["-cursor", yn(cfg.cursor), "-fallback-cpu-encoding", "no"])
